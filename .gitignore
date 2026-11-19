@@ -1,0 +1,18 @@
+# System and editors
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
+
+# Secrets: never committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and build output
+*.log
+dist/
+build/
