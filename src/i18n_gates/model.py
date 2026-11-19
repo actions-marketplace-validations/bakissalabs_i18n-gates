@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from i18n_gates.rules import BY_ID, Severity
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 #: The CLDR plural categories, in CLDR order.
 PLURAL_CATEGORIES: tuple[str, ...] = ("zero", "one", "two", "few", "many", "other")
 _CATEGORIES = frozenset(PLURAL_CATEGORIES)
+_SUFFIXES = tuple(f".{category}" for category in PLURAL_CATEGORIES)
 
 
 class Location(NamedTuple):
@@ -42,7 +48,9 @@ class Finding:
     """A defect reported by a rule.
 
     ``surface``, ``locale`` and ``key`` identify the defect independently of its line, which
-    lets a baseline survive edits elsewhere in the file.
+    lets a baseline survive edits elsewhere in the file. ``anchor`` completes that identity
+    where they are not enough: the source a constant is missing from, or a stable name for an
+    accessibility site. It is part of the fingerprint only, never of the reports.
     """
 
     rule: str
@@ -52,19 +60,39 @@ class Finding:
     locale: str | None = None
     key: str | None = None
     severity: Severity = field(default=Severity.ERROR)
+    anchor: str | None = None
 
     def __post_init__(self) -> None:
         if self.rule not in BY_ID:
             raise ValueError(f"unknown rule {self.rule!r}")
 
-    def sort_key(self) -> tuple[str, int, int, str, str]:
-        """Order findings by file, position, then rule, for a deterministic output."""
+    def sort_key(self) -> tuple[str, int, int, str, str, str, str, str, str, str]:
+        """Order findings by file, position, rule and message, then by everything else.
+
+        The tail breaks the ties of two findings that differ only in their identity or
+        severity, so that the order never depends on the hash seed.
+        """
         path, line, column = self.location.sort_key()
-        return (path, line, column, self.rule, self.message)
+        return (
+            path,
+            line,
+            column,
+            self.rule,
+            self.message,
+            self.surface or "",
+            self.locale or "",
+            self.key or "",
+            self.anchor or "",
+            self.severity.value,
+        )
 
 
 class Message(NamedTuple):
     """A translatable string: its key, value, and where both are written.
+
+    ``value_location`` is the first character of the value as written, in every format: past
+    an opening quote, and past the whitespace a format trims. An empty value is where its text
+    would start, just after its opening quote or start tag.
 
     ``formatted`` is false for a value its platform never formats (Android
     ``formatted="false"``): its ``%`` signs are literal text, not placeholders. ``syntax``
@@ -78,6 +106,19 @@ class Message(NamedTuple):
     value_location: Location
     formatted: bool = True
     syntax: str | None = None
+
+
+#: ``make_location((path, line, column))`` is ``Location(path, line, column)``, and
+#: ``make_message((key, value, location, value_location, formatted, syntax))`` is that
+#: ``Message``, every field given: built at C speed, where a call of the class runs a Python
+#: ``__new__`` that costs twice as much. Readers build a message and two locations per value.
+make_location = cast(
+    "Callable[[tuple[str, int | None, int | None]], Location]", partial(tuple.__new__, Location)
+)
+make_message = cast(
+    "Callable[[tuple[str, str, Location, Location, bool, str | None]], Message]",
+    partial(tuple.__new__, Message),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +160,10 @@ class Catalog:
 
     @property
     def keys(self) -> set[str]:
-        """Every entry of the catalog: plain keys and plural family keys."""
+        """Every entry of the catalog: plain keys and plural family keys.
+
+        A new set at every access: a loop keeps it in a variable rather than test ``in`` it.
+        """
         return self.messages.keys() | self.families.keys()
 
     def location_of(self, key: str) -> Location:
@@ -144,22 +188,23 @@ def group_plural_suffixes(catalog: Catalog, known_families: frozenset[str]) -> N
     incomplete family rather than as an orphan key.
     """
     candidates: dict[str, dict[str, Message]] = {}
-    for key, message in catalog.messages.items():
+    messages = catalog.messages
+    for key in [key for key in messages if key.endswith(_SUFFIXES)]:
         base, _, suffix = key.rpartition(".")
-        if base and suffix in _CATEGORIES:
-            candidates.setdefault(base, {})[suffix] = message
+        if base:
+            candidates.setdefault(base, {})[suffix] = messages[key]
     if not candidates:
         return
-    disqualified = {base for base in candidates if base in catalog.messages}
-    for key in catalog.messages:
-        base, _, suffix = key.rpartition(".")
-        if suffix not in _CATEGORIES:
-            disqualified.add(base)
-        # Every ancestor of the base has a non-leaf child, so none of them is a family.
-        ancestor = base.rpartition(".")[0]
-        while ancestor:
-            disqualified.add(ancestor)
-            ancestor = ancestor.rpartition(".")[0]
+    # The keys under a base are contiguous once sorted: a base qualifies when its forms are
+    # all of them, without another child or a deeper descendant.
+    ordered_keys = sorted(messages)
+    disqualified = {
+        base
+        for base, forms in candidates.items()
+        if base in messages
+        or bisect_left(ordered_keys, base + "/") - bisect_left(ordered_keys, base + ".")
+        != len(forms)
+    }
 
     for base, forms in candidates.items():
         known = base in known_families

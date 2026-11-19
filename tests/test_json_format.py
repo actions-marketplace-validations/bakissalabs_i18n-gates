@@ -20,7 +20,17 @@ def test_nested_and_flat_keys_read_the_same() -> None:
     title = nested.messages["cart.title"]
     assert title.value == "Cart"
     assert title.location == Location("en.json", 1, 11)
-    assert title.value_location == Location("en.json", 1, 20)
+    assert title.value_location == Location("en.json", 1, 21)
+
+
+def test_a_value_starts_past_its_opening_quote() -> None:
+    result = catalog('{"a": "A",\n "e": "", "n": {"b": "\\u00e9"}}')
+    locations = {key: message.value_location for key, message in result.messages.items()}
+    assert locations == {
+        "a": Location("en.json", 1, 8),
+        "e": Location("en.json", 2, 8),
+        "n.b": Location("en.json", 2, 23),
+    }
 
 
 def test_duplicate_key_is_reported_not_silently_overwritten() -> None:
@@ -102,6 +112,11 @@ def test_plural_suffixes_become_families() -> None:
     plain, found = families('{"items": {"other": "%d items", "one": "%d item"}, "title": "T"}')
     assert plain == ["title"]
     assert found == {"items": ["one", "other"]}
+
+
+def test_category_names_without_a_base_are_plain_keys() -> None:
+    plain, found = families('{".one": "1", ".other": "n"}')
+    assert (plain, found) == ([".one", ".other"], {})
 
 
 def test_polish_family_without_other_is_a_family() -> None:

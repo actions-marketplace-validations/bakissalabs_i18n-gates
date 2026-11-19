@@ -21,6 +21,9 @@ RULE = "I104"
 # Go's isSpace: the only characters a trim marker accepts and an action skips.
 _SPACES = frozenset(" \t\r\n")
 _QUOTES = frozenset("\"'`")
+_QUOTE = re.compile("[\"'`]")
+# A run of whitespace in an action body, which its token writes as one space.
+_SPACE_RUN = re.compile(r"[ \t\r\n]+")
 _WORD = re.compile(r"\w+")
 _OPENERS = frozenset({"if", "range", "with", "block", "define"})
 # {{block}} and {{define}} start a template of their own: an enclosing {{range}} does not
@@ -29,10 +32,14 @@ _DEFINITIONS = frozenset({"block", "define"})
 _ELSE_HOSTS = frozenset({"if", "range", "with"})
 # {{else if}} continues an {{if}} and {{else with}} a {{with}}, under the same {{end}}.
 _CHAINED = frozenset({"if", "with"})
+# What a value without any action reads as: most values of a catalog.
+_TEXT = Parsed(())
 
 
 def parse(text: str) -> Parsed:
     """Read the actions of a Go template value and the defects of its structure."""
+    if "{{" not in text:
+        return _TEXT
     reader = _Reader(text)
     reader.read()
     issues = reader.issues + _structure(reader.actions)
@@ -78,6 +85,9 @@ class _Reader:
             body += 2
         if text.startswith("/*", body):
             return self._comment(start, body)
+        plain = self._plain(start, body)
+        if plain is not None:
+            return plain
         parts: list[str] = []
         position = body
         while not text.startswith("}}", position):
@@ -104,13 +114,34 @@ class _Reader:
         # The space before a right trim marker may be the one that ended the left marker.
         if position > body and text[position - 1] == "-" and text[position - 2] in _SPACES:
             parts.pop()
-        token = "".join(parts).strip(" ")
-        written = text[start : position + 2]
+        return self._add(start, position, "".join(parts).strip(" "))
+
+    def _plain(self, start: int, body: int) -> int | None:
+        """Read an action without a literal, as most are; ``None`` for any other one.
+
+        Without a quote and without another ``{{`` before its first ``}}``, an action is as
+        plain as ``{{.Name}}``: its body needs no character-by-character reading.
+        """
+        text = self.text
+        close = text.find("}}", body)
+        if close < 0:
+            return None
+        inner = text[body:close]
+        if _QUOTE.search(inner) or "{{" in inner:
+            return None
+        if close > body and inner[-1] == "-" and text[close - 2] in _SPACES:
+            inner = inner[:-1]
+        return self._add(start, close, _SPACE_RUN.sub(" ", inner).strip(" "))
+
+    def _add(self, start: int, end: int, token: str) -> int:
+        """Keep the action from ``start`` to the ``}}`` at ``end``; return the index past it."""
+        text = self.text
+        written = text[start : end + 2]
         if token:
             self.actions.append((Placeholder(f"{{{{{token}}}}}", written, start), token))
         else:
             self.issues.append(_issue(f"empty action {written} at {_where(text, start)}", start))
-        return position + 2
+        return end + 2
 
     def _literal(self, start: int) -> int | None:
         """Read the literal opened at ``start``; return the index past it, None if unclosed."""

@@ -6,6 +6,7 @@ found but not declared), I006 partial namespaces. I004 duplicates are found whil
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Iterator
 
 from i18n_gates import config, files, locales
@@ -18,6 +19,7 @@ RULES = ("G001", "G002", "I001", "I002", "I003", "I004", "I005", "I006")
 
 #: How many missing keys an I006 message names before eliding the rest.
 _NAMED_KEYS = 3
+_VALUE = operator.itemgetter(1)
 
 
 def check(surface: Surface) -> Iterator[Finding]:
@@ -71,14 +73,15 @@ def _parity(
 ) -> Iterator[Finding]:
     locale = catalog.locale
     present = catalog.keys
+    source_keys = source.keys
     optional: set[str] = set(source.optional)
     for pattern, translating in partials:
         if locale in translating:
             continue
-        keys = sorted(key for key in source.keys if pattern.matches(key))
+        keys = sorted(key for key in source_keys if pattern.matches(key))
         optional.update(keys)
-        yield from _partial(surface, catalog, pattern, keys)
-    for key in sorted(source.keys - present - catalog.aliases - optional):
+        yield from _partial(surface, catalog, pattern, keys, present)
+    for key in sorted(source_keys - present - catalog.aliases - optional):
         yield Finding(
             "I001",
             f'"{key}" is missing from {locale} ({catalog.path})',
@@ -87,7 +90,7 @@ def _parity(
             locale=locale,
             key=key,
         )
-    for key in sorted(present - source.keys - source.aliases):
+    for key in sorted(present - source_keys - source.aliases):
         yield Finding(
             "I002",
             f'"{key}" is not in the source locale {source.locale}',
@@ -99,13 +102,13 @@ def _parity(
 
 
 def _partial(
-    surface: Surface, catalog: Catalog, pattern: KeyPattern, keys: list[str]
+    surface: Surface, catalog: Catalog, pattern: KeyPattern, keys: list[str], present: set[str]
 ) -> Iterator[Finding]:
     """I006: a locale outside a partial namespace omits all of its keys or none."""
-    translated = [key for key in keys if key in catalog.keys]
+    translated = [key for key in keys if key in present]
     if not translated or len(translated) == len(keys):
         return
-    missing = [key for key in keys if key not in catalog.keys]
+    missing = [key for key in keys if key not in present]
     named = ", ".join(f'"{key}"' for key in missing[:_NAMED_KEYS])
     more = f" and {len(missing) - _NAMED_KEYS} more" if len(missing) > _NAMED_KEYS else ""
     first = min((catalog.location_of(key) for key in translated), key=Location.sort_key)
@@ -125,6 +128,8 @@ def _empty_values(surface: Surface) -> Iterator[Finding]:
         messages = list(catalog.messages.values())
         for family in catalog.families.values():
             messages.extend(family.forms.values())
+        if "" not in map(str.strip, map(_VALUE, messages)):
+            continue  # no blank value: tested at C speed, the common case
         for message in messages:
             if not message.value.strip():
                 yield Finding(
