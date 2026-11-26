@@ -140,7 +140,8 @@ def _clipped_numbers(source: Source, numeric: tuple[re.Pattern[str], ...]) -> It
         yield source.finding(
             "A001",
             f"numeric text is clipped ({clip}): at a large font size it shows a cut, wrong "
-            "number without any sign; let it wrap, or set autoSize",
+            "number without any sign; let it wrap, or end it with overflow = "
+            "TextOverflow.Ellipsis",
             index,
         )
 
@@ -189,10 +190,12 @@ def _qualified_glance(source: Source, index: int) -> bool:
 
 
 def _clip(source: Source, arguments: list[Argument]) -> str | None:
-    """How a ``Text`` call clips its text, or ``None`` when it wraps, scales or ellipsizes."""
+    """How a ``Text`` call clips its text, or ``None`` when it wraps or ellipsizes.
+
+    ``autoSize`` does not save it: below its smallest size, the text overflows like any other,
+    clipped unless ``overflow`` says otherwise.
+    """
     named = _named(arguments)
-    if "autoSize" in named:
-        return None
     overflow = named.get("overflow")
     if overflow is not None and source.texts(overflow.start, overflow.end) not in (
         ("TextOverflow", ".", "Clip"),
@@ -200,6 +203,8 @@ def _clip(source: Source, arguments: list[Argument]) -> str | None:
     ):
         return None
     clip = "TextOverflow.Clip" if overflow is not None else "the default TextOverflow.Clip"
+    if "autoSize" in named:
+        clip += ", which autoSize keeps below its smallest size"
     max_lines = named.get("maxLines")
     lines = source.texts(max_lines.start, max_lines.end) if max_lines is not None else None
     soft_wrap = named.get("softWrap")
@@ -277,9 +282,8 @@ def _fixed_heights(source: Source) -> Iterator[Finding]:
         anchor, call, value = fixed
         yield source.finding(
             "A002",
-            f"{name} has a fixed height ({call}) and holds the Text on "
-            f"line {source.tokens[text_call].line}: a large font size cuts the text off; give "
-            f"it a minimum height instead (heightIn(min = {value}))",
+            f"{name} has a fixed height ({call}) and holds a Text: a large font size cuts "
+            f"the text off; give it a minimum height instead (heightIn(min = {value}))",
             anchor,
         )
 
@@ -448,8 +452,8 @@ def _erased_through_call(source: Source, index: int, root: int, end: int) -> Fin
         return None
     return source.finding(
         "A003",
-        f"clearAndSetSemantics erases the action of {_describe(source, marker)} on line "
-        f"{source.tokens[marker].line} inside {name}: screen readers cannot reach it; "
+        f"clearAndSetSemantics erases the action of {_describe(source, marker)} inside "
+        f"{name}: screen readers cannot reach it; "
         "re-declare it (onClick(…), customActions) in the block, or use "
         "semantics(mergeDescendants = true)",
         index,
