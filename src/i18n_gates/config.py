@@ -340,6 +340,22 @@ class Constants:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TitleOverlay:
+    """Header titles that must not be laid over the controls of their row (A007)."""
+
+    markers: tuple[str, ...] = option(
+        "Names of the views that mark a header title, such as a caption view the title "
+        "always carries.",
+        single=True,
+        min_items=1,
+    )
+    container: str | None = option(
+        "Name of the view that lays a header row out, shown in the message as the fix.",
+        default=None,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class A11y:
     """The a11y gate: SwiftUI and Compose patterns that break large text or screen readers."""
 
@@ -353,6 +369,32 @@ class A11y:
         "Regular expressions of calls that produce numeric text (A001).",
         default=(),
         parse=_regex,
+    )
+    numeric_hero: tuple[str, ...] = option(
+        "Regular expressions that mark a Compose text as the hero amount of a screen, searched "
+        "in the whole call: it must shrink with autoSize before it ends with an ellipsis (A001).",
+        default=(),
+        parse=_regex,
+    )
+    numeric_style: tuple[str, ...] = option(
+        "Regular expressions of the text styles of amounts, searched in the style argument of a "
+        "Compose text: a text in such a style is numeric (A001).",
+        default=(),
+        parse=_regex,
+    )
+    interactive_composables: tuple[str, ...] = option(
+        "Names of the composables of the project that are actions, given their action as a "
+        "trailing lambda (A003).",
+        default=(),
+    )
+    fixed_metrics: tuple[str, ...] = option(
+        "Regular expressions of values that never scale with the text, such as density tokens: "
+        "a SwiftUI width (A005) or a Compose height (A002) that matches one is fixed.",
+        default=(),
+        parse=_regex,
+    )
+    title_overlay: TitleOverlay | None = option(
+        "The header titles A007 looks for; without it, A007 reports nothing.", default=None
     )
 
 
